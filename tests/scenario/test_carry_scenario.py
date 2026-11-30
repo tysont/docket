@@ -190,3 +190,36 @@ def test_a_batch_whose_members_changed_leaves_the_elapsed_block_as_history(perso
     assert after[old_key] == 1 and before[old_key] == 1           # the old batch block stays where it was
     assert set(after.values()) == {1}
     assert not any(o.get("key") == old_key for o in plan_ops(ws, run2))
+
+
+def test_a_carried_task_moves_its_block_after_a_multi_day_break(persona, cli, tmp_path):
+    """After a break longer than decisions.reconcile.lookback (e.g. a holiday week), open tasks
+    whose old blocks sit before the reconcile window still move those blocks rather than failing
+    create with a duplicate key."""
+    ws = persona("reference-like")
+    state = setup(ws, "exec", tmp_path)
+    code, env = cli("run", "start", "triage", "--now", DAY1, "--workspace", str(ws))
+    assert code == 0, env
+    run1 = env["data"]["run"]
+    res = run_agent(ws)
+    assert res.failures == [] and res.final["kind"] == "done", res.final
+    created = {o["key"]: o for o in plan_ops(ws, run1) if o.get("verb") == "create" and o["start"].startswith("2026-10-15")}
+    assert created
+
+    # 7 days later: past the default 3d reconcile lookback
+    later = "2026-10-22T09:10:00-05:00"
+    code, env = cli("run", "start", "triage", "--now", later, "--workspace", str(ws))
+    assert code == 0, env
+    run2 = env["data"]["run"]
+    done = run_agent(ws)
+    assert done.failures == [] and done.final["kind"] == "done", done.final
+    assert done.final["summary"]["unwritten"] == []
+
+    ops = plan_ops(ws, run2)
+    for key, old in created.items():
+        mine = [o for o in ops if o.get("key") == key and not o.get("follows")]
+        assert [o["verb"] for o in mine] == ["move"], (key, mine)
+        assert mine[0]["from"]["start"] == old["start"]
+    assert not any(o.get("verb") == "create" and o["key"] in created for o in ops)
+    assert set(Counter(e["key"] for e in events(state)).values()) == {1}
+

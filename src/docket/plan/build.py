@@ -88,6 +88,11 @@ class Inputs:
     earlier: list[Any] = field(default_factory=list)   # owned task and batch blocks of the days before
 
 
+def _lookback_days(rc: "RunContext", today: date) -> int:
+    from docket.destinations import calendar_lookback_days
+    return calendar_lookback_days(rc.ws, today, db=rc.run.store.db)
+
+
 def _provider(rc: "RunContext", tz: ZoneInfo) -> Any:
     """The planner's calendar. Ownership is always the calendar destination's marker
     (``docket.destinations.calendar.owned_key``): the scheme apply writes is the scheme planning reads."""
@@ -106,7 +111,7 @@ def _provider(rc: "RunContext", tz: ZoneInfo) -> Any:
         adapter = build(c.destination, dests[c.destination], env_for(rc.ws, run=rc.run, env=rc.env))
         today = date.fromisoformat(rc.run.header.clock.date)
         horizon = rc.ws.config.planning.policy.horizon_days
-        back = rc.ws.config.decisions.reconcile.days_back()
+        back = _lookback_days(rc, today)
         window = (at(today - timedelta(days=back), 0, tz), at(today + timedelta(days=horizon + 1), 0, tz))
 
         def list_raw(w: tuple[str, str]) -> list[Any]:
@@ -175,10 +180,10 @@ def gather(rc: "RunContext", now: datetime | None = None) -> Inputs:
 
 
 def earlier_blocks(rc: "RunContext", prov: Any, policy: Policy, today: date, tz: ZoneInfo) -> list[Any]:
-    """Owned task and batch blocks of the days before ``today``, as far back as reconcile looks.
+    """Owned task and batch blocks of the days before ``today``, as far back as ``_lookback_days``.
     A task placed again after its block elapsed moves that block (TD §12.3): its key derives
     from the task, so the calendar must never be asked for a second block under it."""
-    lo = at(today - timedelta(days=rc.ws.config.decisions.reconcile.days_back()), 0, tz)
+    lo = at(today - timedelta(days=_lookback_days(rc, today)), 0, tz)
     hi = at(today, 0, tz)
     kinds = (policy.key_prefix + "t_", policy.key_prefix + "b_")
     out = []
