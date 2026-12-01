@@ -41,7 +41,13 @@ const wrap = { object: v => v, text: v => JSON.stringify(v),
                blocks: v => [{ type: "text", text: JSON.stringify(v) }],
                content: v => ({ content: [{ type: "text", text: JSON.stringify(v) }] }) }[process.argv[1]];
 const results = JSON.parse(process.argv[2]);
-const codemode = new Proxy({}, { get: (_, name) => async (args) => { calls.push([name, args]); return wrap(results[name]); } });
+const codemode = new Proxy({}, { get: (_, name) => async (args) => {
+  calls.push([name, args]);
+  let v = results[name];
+  if (v && typeof v === "object" && !Array.isArray(v) && v.__by_arg__) v = v.__by_arg__[args[v.__key__]];
+  if (v && typeof v === "object" && typeof v.__throw__ === "string") throw new Error(v.__throw__);
+  return wrap(v);
+} });
 const script = %s;
 script().then(out => console.log(JSON.stringify({ out: JSON.parse(out), calls })));
 """
@@ -276,3 +282,43 @@ def test_the_meetings_mapping_carries_who_attended_and_the_record():
     m = _meetings()["mapping"]
     assert (m["text"], m["at"], m["fields.attendees"], m["fields.record_url"]) == (
         "$.record", "$.start", "$.attendees", "$.record_url")
+
+
+def test_meetings_read_skips_missing_or_inaccessible_attachment_docs():
+    """A 404 or 403 on one attachment doc skips that attachment instead of failing the page;
+    non-missing errors (e.g. 500) still propagate."""
+    src = _meetings()
+    evs = {"items": [
+        _event("m1", "2026-10-14T15:00:00Z", "2026-10-14T15:30:00Z", attachments=[
+            {"fileId": "gone", "title": "Notes by the recorder", "fileUrl": "https://docs.example.org/gone"}]),
+        _event("m2", "2026-10-14T16:00:00Z", "2026-10-14T16:30:00Z", attachments=[NOTES]),
+    ], "nextPageToken": None}
+    got = run(src["request"]["read"]["script"], MEET_ARGS, "object", {
+        "events_list": evs,
+        "file_get": {"__key__": "fileId", "__by_arg__": {
+            "gone": {"__throw__": "Error 404: File not found: gone."},
+            "f1": {"id": "f1", "createdTime": "2026-10-14T16:35:00Z"},
+        }},
+        "file_content": {"content": "Agenda covered."},
+    })
+    m1, m2 = got["out"]["meetings"]
+    assert m1["id"] == "m1" and m1["record"] == "" and m1["record_url"] is None
+    assert m2["id"] == "m2" and m2["record"] == "Agenda covered." and m2["record_url"] == "https://docs.example.org/f1"
+
+    # A 403 on content_tool also skips the record cleanly
+    got403 = run(src["request"]["read"]["script"], MEET_ARGS, "object", {
+        "events_list": {"items": [evs["items"][1]]},
+        "file_get": {"id": "f1", "createdTime": "2026-10-14T16:35:00Z"},
+        "file_content": {"__throw__": "Error 403: Insufficient permission"},
+    })
+    assert got403["out"]["meetings"][0]["record"] == ""
+    assert got403["out"]["meetings"][0]["record_url"] is None
+
+    # A 500 error still fails the script
+    code = HARNESS % render_script(src["request"]["read"]["script"], MEET_ARGS)
+    p = subprocess.run([NODE, "-e", code, "object", json.dumps({
+        "events_list": {"items": [evs["items"][0]]},
+        "file_get": {"__throw__": "Error 500: Internal error"},
+    })], capture_output=True, text=True, timeout=20)
+    assert p.returncode != 0
+

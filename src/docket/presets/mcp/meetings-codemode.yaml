@@ -58,17 +58,29 @@ source:
             if (self && self.responseStatus === "declined") continue;
             const others = people.filter(a => !a.self).map(a => a.email).filter(Boolean);
             if (others.length + 1 < Number({{min_attendees}})) continue;
+            const isMissing = (err) => /\b(403|404)\b|not found|notFound|forbidden|insufficient.*permission|permission.*denied/i.test(String(err));
             let record = null;
             for (const a of (e.attachments ?? []).filter(a => a.fileId && title.test(a.title ?? ""))) {
               if (!{{file_tool}}) { record = a; break; }
-              const meta = read(await codemode[{{file_tool}}]({ [{{id_arg}}]: a.fileId }));
+              let meta;
+              try {
+                meta = read(await codemode[{{file_tool}}]({ [{{id_arg}}]: a.fileId }));
+              } catch (err) {
+                if (isMissing(err)) continue;
+                throw err;
+              }
               const after = Date.parse(meta.createdTime ?? "") - Date.parse(start);
               if (Number.isFinite(after) && after >= -3600e3 && after <= within) { record = a; break; }
             }
             let text = "";
             if (record) {
-              const c = read(await codemode[{{content_tool}}]({ ...({{content_args}} ?? {}), [{{id_arg}}]: record.fileId }));
-              text = String(c.content ?? c.markdown ?? c.text ?? "").slice(0, limit);
+              try {
+                const c = read(await codemode[{{content_tool}}]({ ...({{content_args}} ?? {}), [{{id_arg}}]: record.fileId }));
+                text = String(c.content ?? c.markdown ?? c.text ?? "").slice(0, limit);
+              } catch (err) {
+                if (isMissing(err)) { record = null; text = ""; }
+                else throw err;
+              }
             }
             meetings.push({ id: e.id, title: e.summary ?? "", start: new Date(start).toISOString(),
               end: new Date(end).toISOString(), attendees: others, recurring: Boolean(e.recurringEventId),
