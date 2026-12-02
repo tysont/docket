@@ -69,14 +69,13 @@ def execute(rc: Any, ops: list[dict[str, Any]]) -> list[dict[str, Any]]:
     try:
         for raw in ordered(rc, ops):
             op = to_operation(raw)
-            prior = receipts.existing(run, raw)
             if op is None:  # a plan ``keep``: nothing to write, recorded so the journal shows it
-                if prior is None or prior["verify_status"] != "verified":
-                    receipts.record(run, raw, "already_present", raw.get("external_id"), True)
+                receipts.record(run, raw, "already_present", raw.get("external_id"), True)
                 status[raw["op_id"]] = "already_present"
                 rows.append({"op_id": raw["op_id"], "destination": raw["destination"], "outcome": "already_present",
                              "verify_status": "verified"})
                 continue
+            prior = receipts.existing(run, raw)
             if prior is not None and prior["verify_status"] == "verified":
                 status[op.op_id] = prior["outcome"]
                 rows.append({"op_id": op.op_id, "destination": op.destination, "outcome": prior["outcome"],

@@ -58,3 +58,31 @@ def test_a_write_that_changes_what_its_upstream_reads_runs_once(persona, cli, pi
     assert done.failures == [] and done.final["kind"] == "done"
     assert not any(s["node"] == "apply" for s in done.steps)  # apply never ran a second time
     assert done.final["summary"]["operations"] == len(applied)
+
+
+def test_keep_operation_does_not_conflict_when_locked_flag_changes(persona, cli, pinned_now):
+    """A calendar ``keep`` writes nothing. When an earlier run receipted the same keep with
+    ``locked: False`` and a later run sees it as ``locked: True`` (now inside the move lock),
+    apply must still succeed instead of raising ``apply.receipt_conflict``."""
+    from docket.apply import executor, receipts
+
+    ws = persona("reference-like")
+    code, env = cli("run", "start", "triage", "--now", pinned_now, "--workspace", str(ws))
+    assert code == 0, env
+    run_id = env["data"]["run"]
+    rc = RunContext(load_workspace(ws), load_run(Store(state_root(ws, os.environ)), run_id), os.environ)
+    base_op = {
+        "op_id": "op_keep_test_1",
+        "destination": "calendar",
+        "verb": "keep",
+        "key": "dk_t_example",
+        "start": "2026-10-15T13:00:00-05:00",
+        "end": "2026-10-15T14:00:00-05:00",
+        "title": "Draft memo",
+        "locked": False,
+    }
+    receipts.record(rc.run, base_op, "already_present", None, True)
+    locked_op = {**base_op, "locked": True}
+    out = executor.execute(rc, [locked_op])
+    assert len(out) == 1 and out[0]["outcome"] == "already_present"
+
